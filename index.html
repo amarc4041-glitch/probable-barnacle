@@ -1,0 +1,212 @@
+// Project: AutoSite — Upload files or a ZIP and get an immediately served website // Files included below: README.md, server.js, package.json, client/src/App.jsx, client/package.json
+
+/* README
+
+What this project does
+
+A small Node.js + Express backend accepts file uploads (single file or ZIP).
+
+If you upload a ZIP it extracts the archive into a generated folder and serves it as a static website.
+
+If you upload a single HTML file, it creates a folder with that file and serves it.
+
+The React frontend lets users upload and then opens the generated site URL.
+
+
+Security & production notes
+
+This example is for demo / development only. Serving arbitrary user files on the same host is dangerous:
+
+Sandbox the builds (containers), run untrusted code in an isolated environment.
+
+Scan uploads, constrain file types, set strict CSP headers, and run on separate subdomains/hosts.
+
+
+Do NOT use this as-is on the public internet without extra hardening.
+
+
+How to run locally (Linux / macOS / Windows with WSL):
+
+1. Install Node 18+ and npm
+
+
+2. Copy the files below into a folder autosite/ (server files at root, client under client/).
+
+
+3. In the root folder: npm install
+
+
+4. In the root folder start the server: node server.js (server listens on port 4000)
+
+
+5. In a separate terminal, start the React client: cd client npm install npm start
+
+
+6. Open http://localhost:3000
+
+
+
+======================== server.js
+
+*/
+
+const server_js = ` // server.js — Node + Express backend const express = require('express'); const multer = require('multer'); const unzipper = require('unzipper'); const fs = require('fs'); const path = require('path'); const { v4: uuidv4 } = require('uuid'); const sanitize = require('sanitize-filename'); const cors = require('cors');
+
+const UPLOADS_DIR = path.join(__dirname, 'sites'); if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+const app = express(); app.use(cors()); app.use(express.json());
+
+// multer memory storage — small uploads only; change to disk for larger files const storage = multer.memoryStorage(); const upload = multer({ storage, limits: { fileSize: 30 * 1024 * 1024 } }); // 30MB max
+
+function makeSiteDir(id) { const dir = path.join(UPLOADS_DIR, id); if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true }); return dir; }
+
+app.post('/upload', upload.single('file'), async (req, res) => { try { if (!req.file) return res.status(400).json({ error: 'No file uploaded' }); const id = uuidv4(); const siteDir = makeSiteDir(id);
+
+const originalName = req.file.originalname || 'site_upload';
+const lower = originalName.toLowerCase();
+
+if (lower.endsWith('.zip')) {
+  // extract zip from buffer
+  const stream = require('stream');
+  const bufferStream = new stream.PassThrough();
+  bufferStream.end(req.file.buffer);
+  await bufferStream.pipe(unzipper.Extract({ path: siteDir })).promise();
+  // Optionally sanitize filenames — omitted here for brevity
+} else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+  // save as index.html
+  const safeName = sanitize(originalName) || 'index.html';
+  const outPath = path.join(siteDir, 'index.html');
+  fs.writeFileSync(outPath, req.file.buffer);
+} else {
+  // attempt to store single file — if it's JS/CSS we create index.html that loads it
+  const safeName = sanitize(originalName);
+  const outPath = path.join(siteDir, safeName);
+  fs.writeFileSync(outPath, req.file.buffer);
+  // If user uploaded only JS/CSS we create a basic index.html that includes it
+  if (safeName.endsWith('.js') || safeName.endsWith('.css')) {
+    const indexHtml = `<!doctype html><html><head>${safeName.endsWith('.css')?`<link rel=\"stylesheet\" href=\"${safeName}\">` : ''}</head><body>${safeName.endsWith('.js')?`<script src=\"${safeName}\"></script>` : ''}</body></html>`;
+    fs.writeFileSync(path.join(siteDir, 'index.html'), indexHtml);
+  }
+}
+
+// expose the folder at /sites/{id}
+// we mount static when server starts for the whole sites directory
+const url = `/sites/${id}/`;
+return res.json({ id, url });
+
+} catch (err) { console.error(err); return res.status(500).json({ error: 'Upload failed', details: err.message }); } });
+
+// Serve all generated sites as static folders app.use('/sites', express.static(UPLOADS_DIR, { index: ['index.html', 'index.htm'] }));
+
+// Health app.get('/health', (req, res) => res.json({ ok: true }));
+
+const PORT = process.env.PORT || 4000; app.listen(PORT, () => console.log('Server listening on', PORT)); `;
+
+/* client/src/App.jsx — minimal React upload UI */
+
+const app_jsx = ` import React, { useState } from 'react';
+
+export default function App(){ const [file, setFile] = useState(null); const [loading, setLoading] = useState(false); const [siteUrl, setSiteUrl] = useState(null); const SERVER = process.env.REACT_APP_SERVER || 'http://localhost:4000';
+
+async function handleUpload(e){ e.preventDefault(); if(!file) return alert('Select a file (zip or html)'); setLoading(true); const fd = new FormData(); fd.append('file', file, file.name); try{ const res = await fetch(${SERVER}/upload, { method: 'POST', body: fd }); const data = await res.json(); if(!res.ok) throw new Error(data.error || 'Upload failed'); const live = ${SERVER}${data.url}; // opens on server host setSiteUrl(live); }catch(err){ alert('Upload error: '+err.message); }finally{ setLoading(false); } }
+
+return ( <div style={{maxWidth:700, margin:'30px auto', padding:20, fontFamily:'system-ui'}}> <h1>AutoSite — Upload to Go Live</h1> <p>Select a .zip (site) or .html file and the server will host it at a generated URL.</p>
+
+<form onSubmit={handleUpload}>
+    <input type="file" onChange={e=>setFile(e.target.files[0])} />
+    <div style={{marginTop:12}}>
+      <button type="submit" disabled={loading}>{loading? 'Uploading...':'Upload & Publish'}</button>
+    </div>
+  </form>
+
+  {siteUrl && (
+    <div style={{marginTop:20}}>
+      <strong>Live URL:</strong>
+      <div><a href={siteUrl} target="_blank" rel="noreferrer">{siteUrl}</a></div>
+    </div>
+  )}
+
+  <hr style={{marginTop:30}} />
+  <h3>Notes</h3>
+  <ul>
+    <li>ZIP should contain an index.html at root (or browser will list files if allowed).</li>
+    <li>This is a demo. For public use isolate uploads (containers), run virus scans, and limit file types.</li>
+  </ul>
+</div>
+
+); } `;
+
+const client_pkg = { "name": "client", "version": "0.1.0", "private": true, "dependencies": { "react": "18.x", "react-dom": "18.x", "react-scripts": "5.0.1" }, "scripts": { "start": "react-scripts start", "build": "react-scripts build" } };
+
+const root_pkg = { "name": "autosite-server", "version": "1.0.0", "main": "server.js", "license": "MIT", "dependencies": { "adm-zip": "^0.5.9", "express": "^4.18.2", "multer": "^1.4.5-lts.1", "unzipper": "^0.10.11", "uuid": "^9.0.0", "sanitize-filename": "^1.6.3", "cors": "^2.8.5" } };
+
+// Compose a single file view (this file will be visible in the canvas editor)
+
+const fullProject = `# AutoSite — Upload → Live website
+
+Files included in this code view (copy them to disk to run)
+
+server.js
+
+package.json (root)
+
+client/package.json
+
+client/src/App.jsx
+
+
+
+---
+
+server.js
+
+${server_js}
+
+
+---
+
+package.json (root)
+
+${root_pkg}
+
+
+---
+
+client/package.json
+
+${client_pkg}
+
+
+---
+
+client/src/App.jsx
+
+${app_jsx}
+
+
+---
+
+Quick start recap
+
+1. Create a folder and paste server.js and root package.json.
+
+
+2. mkdir client && create client/package.json and client/src/App.jsx (plus normal react start files).
+
+
+3. npm install (root), then node server.js
+
+
+4. cd client, npm install, npm start
+
+
+
+Security reminder
+
+This example is intentionally simple. For production you must sandbox, scan uploads, set CORS and CSP, and run the serving process under heavy restrictions. `;
+
+// The canvas must contain code content. We'll place the fullProject string as the code content so user can copy it.
+
+fullProject
+
+      
